@@ -57,7 +57,8 @@ jobs:
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
         run: |
-          make -f Makefile.ps2 CFLAGS="-std=gnu99 -fpermissive -Wno-incompatible-pointer-types -Wno-implicit-function-declaration" -j$(nproc)
+          echo 'CFLAGS += -Wno-incompatible-pointer-types -Wno-implicit-function-declaration' >> Makefile.ps2
+          make -f Makefile.ps2 -j$(nproc)
           cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
       - name: Upload tonma_ps2.elf artifact
