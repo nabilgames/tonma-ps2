@@ -24,7 +24,7 @@ jobs:
       - name: Compile fbalpha2012 static PS2 core
         working-directory: fbalpha2012/svn-current/trunk
         run: |
-          make -f makefile.libretro platform=ps2 -j$(nproc)
+          make -f makefile.libretro platform=ps2 STATIC_LINKING=1 -j$(nproc)
           find . -name "*libretro*.a" -exec cp {} ../../../libretro_ps2.a \;
           ls -lh ../../../libretro_ps2.a
 
