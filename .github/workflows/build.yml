@@ -2,10 +2,6 @@ name: Build Legend of Hero Tonma PS2
 
 on:
   push:
-    branches: [ main, mastename: Build Legend of Hero Tonma PS2
-
-on:
-  push:
     branches: [ main, master ]
   workflow_dispatch:
 
@@ -31,67 +27,6 @@ jobs:
           make -f makefile.libretro platform=ps2 STATIC_LINKING=1 -j$(nproc)
           find src -name "*.o" > objs.txt
           mips64r5900el-ps2-elf-ar rcs "$GITHUB_WORKSPACE/libretro_ps2.a" @objs.txt
-          ls -lh "$GITHUB_WORKSPACE/libretro_ps2.a"
-
-      - name: Clone RetroArch PS2 frontend
-        run: |
-          git clone --depth 1 https://github.com/nabilgames/RetroArch.git
-          cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
-
-      - name: Patch RetroArch to auto-boot cdrom0:\ROM\LOHT.ZIP;1
-        working-directory: RetroArch
-        run: |
-          python3 -c '
-          with open("frontend/frontend.c", "r") as f:
-              code = f.read()
-          target = "int rarch_main(int argc, char *argv[], void *data)\n{"
-          injection = """int rarch_main(int argc, char *argv[], void *data)
-          {
-             static char *auto_argv[] = { "BOOT.01", "cdrom0:\\\\ROM\\\\LOHT.ZIP;1", NULL };
-             if (argc <= 1) {
-                argc = 2;
-                argv = auto_argv;
-             }"""
-          assert target in code, "rarch_main signature not found"
-          code = code.replace(target, injection, 1)
-          with open("frontend/frontend.c", "w") as f:
-              f.write(code)
-          '
-
-      - name: Build standalone PS2 ELF
-        working-directory: RetroArch
-        run: |
-          make -f Makefile.ps2 -j$(nproc)
-          cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
-
-      - name: Upload tonma_ps2.elf artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: tonma_ps2.elf
-          path: tonma_ps2.elfr ]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    container:
-      image: ps2dev/ps2dev:latest
-
-    steps:
-      - name: Install build dependencies
-        run: |
-          apk update
-          apk add --no-cache git make gcc g++ patch python3
-
-      - name: Clone fbalpha2012 core (Irem M72 driver)
-        run: |
-          git clone --depth 1 https://github.com/libretro/fbalpha2012.git
-
-      - name: Compile fbalpha2012 static PS2 core
-        working-directory: fbalpha2012/svn-current/trunk
-        run: |
-          make -f makefile.libretro platform=ps2 STATIC_LINKING=1 -j$(nproc)
-          find . -maxdepth 3 -name "*.a" -exec cp {} "$GITHUB_WORKSPACE/libretro_ps2.a" \;
           ls -lh "$GITHUB_WORKSPACE/libretro_ps2.a"
 
       - name: Clone RetroArch PS2 frontend
