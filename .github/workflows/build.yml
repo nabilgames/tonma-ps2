@@ -67,10 +67,8 @@ jobs:
       - name: Embed LOHT.ZIP into RetroArch & patch PS2 startup
         working-directory: RetroArch
         run: |
-          # Move EE base load address from 0x00100000 to 0x00250000 in PS2SDK linkfile
           find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
 
-          # Convert LOHT.ZIP into a C header embedded_rom.h
           python3 -c '
           import os
           rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "LOHT.ZIP")
@@ -88,13 +86,13 @@ jobs:
           print(f"Embedded {len(data)} bytes from {rom_path}")
           '
 
-          # Patch platform_ps2.c: non-blocking USB + write embedded LOHT.ZIP to ram:/loht.zip or pass directly
           python3 -c '
           import re
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          code = '#include "../../embedded_rom.h"\n' + code
+          inc_line = chr(35) + "include " + chr(34) + "../../embedded_rom.h" + chr(34) + "\n"
+          code = inc_line + code
           code = re.sub(r"\binit_usb_driver\s*\([^)]*\)", "init_usb_driver(false)", code)
           code = re.sub(r"\bdeinit_usb_driver\s*\([^)]*\)", "deinit_usb_driver(false)", code)
 
