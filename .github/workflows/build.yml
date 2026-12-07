@@ -71,10 +71,14 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Disable blocking USB driver init/deinit cleanly
-          code = re.sub(r"\b(de)?init_usb_driver\s*\([^)]*\)\s*;", "/* usb disabled */", code)
+          # Use non-blocking USB init instead of deleting it
+          code = re.sub(r"\binit_usb_driver\s*\([^)]*\)", "init_usb_driver(false)", code)
+          code = re.sub(r"\bdeinit_usb_driver\s*\([^)]*\)", "deinit_usb_driver(false)", code)
 
-          # Force cdfs:/ROM/LOHT.ZIP path directly (mounted by frontend_ps2_init before game load)
+          # Reset GS video state cleanly in frontend_ps2_init to prevent flicker/hang after bootloader
+          code = re.sub(r"(frontend_ps2_init\s*\([^)]*\)\s*\{)", r"\1\n   ResetGraph(0);", code, count=1)
+
+          # Set valid boot path and auto-load cdfs:/ROM/LOHT.ZIP
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
           injection = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
