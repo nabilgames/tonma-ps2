@@ -1,4 +1,4 @@
-name: Build Legend of Hero Tonma PS2
+name: Build Legend of Hero Tonma PS2 (Lite M72)
 
 on:
   push:
@@ -15,13 +15,33 @@ jobs:
       - name: Install build dependencies
         run: |
           apk update
-          apk add --no-cache git make gcc g++ patch python3
+          apk add --no-cache git make gcc g++ patch python3 perl
 
-      - name: Clone fbalpha2012 core (Irem M72 driver)
+      - name: Clone fbalpha2012 core
         run: |
           git clone --depth 1 https://github.com/libretro/fbalpha2012.git
 
-      - name: Compile fbalpha2012 static PS2 core
+      - name: Strip unused arcade drivers (keep Irem M72 only)
+        working-directory: fbalpha2012/svn-current/trunk
+        run: |
+          python3 -c '
+          import os, shutil, subprocess
+
+          drv_root = "src/burn/drv"
+          keep_dirs = {"irem", "pst90s", "data"}
+          for entry in os.listdir(drv_root):
+              full = os.path.join(drv_root, entry)
+              if os.path.isdir(full) and entry not in keep_dirs:
+                  shutil.rmtree(full)
+
+          # Regenerate driverlist.h so only remaining drivers (Irem) are referenced
+          perl_script = "src/dep/scripts/gamelist.pl"
+          if os.path.exists(perl_script):
+              irem_files = [os.path.join("src/burn/drv/irem", f) for f in os.listdir("src/burn/drv/irem") if f.endswith(".cpp")]
+              subprocess.run(["perl", perl_script, "-o", "src/dep/generated/driverlist.h"] + irem_files, check=True)
+          '
+
+      - name: Compile fbalpha2012 Lite static PS2 core
         working-directory: fbalpha2012/svn-current/trunk
         run: |
           make -f makefile.libretro \
@@ -33,6 +53,7 @@ jobs:
             STATIC_LINKING=1 -j$(nproc)
           find src -name "*.o" > objs.txt
           mips64r5900el-ps2-elf-ar rcs "$GITHUB_WORKSPACE/libretro_ps2.a" @objs.txt
+          ls -lh "$GITHUB_WORKSPACE/libretro_ps2.a"
 
       - name: Clone stable RetroArch v1.17.0 PS2 frontend
         run: |
@@ -78,6 +99,8 @@ jobs:
           printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-discarded-qualifiers "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
           chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
           make -f Makefile.ps2 -j$(nproc)
+          mips64r5900el-ps2-elf-strip --strip-all retroarch_ps2.elf
+          ls -lh retroarch_ps2.elf
           cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
       - name: Upload tonma_ps2.elf artifact
