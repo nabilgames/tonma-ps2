@@ -71,12 +71,9 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Use non-blocking USB init instead of deleting it
+          # Use non-blocking USB init
           code = re.sub(r"\binit_usb_driver\s*\([^)]*\)", "init_usb_driver(false)", code)
           code = re.sub(r"\bdeinit_usb_driver\s*\([^)]*\)", "deinit_usb_driver(false)", code)
-
-          # Reset GS video state cleanly in frontend_ps2_init to prevent flicker/hang after bootloader
-          code = re.sub(r"(frontend_ps2_init\s*\([^)]*\)\s*\{)", r"\1\n   ResetGraph(0);", code, count=1)
 
           # Set valid boot path and auto-load cdfs:/ROM/LOHT.ZIP
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
