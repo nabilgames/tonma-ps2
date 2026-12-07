@@ -57,6 +57,7 @@ jobs:
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
         run: |
+          sed -i 's/init_usb_driver()/init_usb_driver(true)/g; s/deinit_usb_driver()/deinit_usb_driver(true)/g' frontend/drivers/platform_ps2.c
           REAL_GCC=$(which mips64r5900el-ps2-elf-gcc)
           printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
           chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
