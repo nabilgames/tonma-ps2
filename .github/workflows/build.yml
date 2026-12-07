@@ -43,11 +43,11 @@ jobs:
         working-directory: RetroArch
         run: |
           python3 -c '
+          import re
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
-          target = "static void frontend_ps2_get_env(int *argc, char *argv[], void *data, void *params_data)\n{"
-          injection = """static void frontend_ps2_get_env(int *argc, char *argv[], void *data, void *params_data)
-          {
+          pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
+          injection = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
              if (params && !params->content_path)
              {
@@ -55,10 +55,10 @@ jobs:
                 params->no_content = false;
                 params->content_path = "cdrom0:\\\\ROM\\\\LOHT.ZIP;1";
              }"""
-          assert target in code, "frontend_ps2_get_env not found"
-          code = code.replace(target, injection, 1)
+          new_code, count = re.subn(pattern, injection, code, count=1)
+          assert count == 1, "frontend_ps2_get_env signature not matched"
           with open("frontend/drivers/platform_ps2.c", "w") as f:
-              f.write(code)
+              f.write(new_code)
           '
 
       - name: Build standalone PS2 ELF
