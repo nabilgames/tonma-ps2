@@ -24,10 +24,16 @@ jobs:
       - name: Compile fbalpha2012 static PS2 core
         working-directory: fbalpha2012/svn-current/trunk
         run: |
-          make -f makefile.libretro platform=ps2 STATIC_LINKING=1 -j$(nproc)
+          make -f makefile.libretro \
+            CC="mips64r5900el-ps2-elf-gcc -Wno-incompatible-pointer-types -Wno-implicit-function-declaration" \
+            CXX="mips64r5900el-ps2-elf-g++ -fpermissive" \
+            AR="mips64r5900el-ps2-elf-ar" \
+            CFLAGS="-O2 -G0 -DLSB_FIRST -DSTATIC_LINKING -DFBNEO_DEBUG=0 -Isrc/burner/libretro -Isrc/burner/libretro/libretro-common/include -Isrc/burn -Isrc/burn/drv -Isrc/cpu -Isrc/burner -Isrc/interface -Isrc/dep/generated" \
+            CXXFLAGS="-O2 -G0 -DLSB_FIRST -DSTATIC_LINKING -fno-exceptions -fno-rtti -Isrc/burner/libretro -Isrc/burner/libretro/libretro-common/include -Isrc/burn -Isrc/burn/drv -Isrc/cpu -Isrc/burner -Isrc/interface -Isrc/dep/generated" \
+            STATIC_LINKING=1 -j$(nproc)
           find src -name "*.o" > objs.txt
           mips64r5900el-ps2-elf-ar rcs "$GITHUB_WORKSPACE/libretro_ps2.a" @objs.txt
-          ls -lh "$GITHUB_WORKSPACE/libretro_ps2.a"
+          mips64r5900el-ps2-elf-objdump -f "$GITHUB_WORKSPACE/libretro_ps2.a" | head -n 5
 
       - name: Clone stable RetroArch v1.17.0 PS2 frontend
         run: |
