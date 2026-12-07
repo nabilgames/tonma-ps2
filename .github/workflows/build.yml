@@ -34,11 +34,9 @@ jobs:
               if os.path.isdir(full) and entry not in keep_dirs:
                   shutil.rmtree(full)
 
-          # Provide stub for NeoSystem referenced by retro_common.cpp
           with open("src/burner/libretro/retro_common.cpp", "a") as f:
               f.write("\nunsigned char NeoSystem = 0;\n")
 
-          # Regenerate driverlist.h so only remaining drivers (Irem) are referenced
           perl_script = "src/dep/scripts/gamelist.pl"
           if os.path.exists(perl_script):
               irem_files = [os.path.join("src/burn/drv/irem", f) for f in os.listdir("src/burn/drv/irem") if f.endswith(".cpp")]
@@ -57,14 +55,13 @@ jobs:
             STATIC_LINKING=1 -j$(nproc)
           find src -name "*.o" > objs.txt
           mips64r5900el-ps2-elf-ar rcs "$GITHUB_WORKSPACE/libretro_ps2.a" @objs.txt
-          ls -lh "$GITHUB_WORKSPACE/libretro_ps2.a"
 
       - name: Clone stable RetroArch v1.17.0 PS2 frontend
         run: |
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Patch RetroArch PS2 platform for cdfs/cdrom0 auto-boot
+      - name: Patch RetroArch PS2 platform to init CDFS and auto-boot LOHT.ZIP
         working-directory: RetroArch
         run: |
           python3 -c '
@@ -75,6 +72,7 @@ jobs:
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
           injection = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
+             init_cdfs_driver();
              if (params && !params->content_path)
              {
                 FILE *test_f = fopen("cdfs:/ROM/LOHT.ZIP", "rb");
@@ -95,16 +93,16 @@ jobs:
               f.write(new_code)
           '
 
-      - name: Build standalone PS2 ELF
+      - name: Build standalone PS2 ELF at 0x00250000
         working-directory: RetroArch
         run: |
           sed -i 's/init_usb_driver()/init_usb_driver(true)/g; s/deinit_usb_driver()/deinit_usb_driver(true)/g' frontend/drivers/platform_ps2.c
+          sed -i 's/EE_LDFLAGS +=/EE_LDFLAGS += -Wl,-Ttext=0x00250000/g' Makefile.ps2
           REAL_GCC=$(which mips64r5900el-ps2-elf-gcc)
           printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-discarded-qualifiers "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
           chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
           make -f Makefile.ps2 -j$(nproc)
           mips64r5900el-ps2-elf-strip --strip-all retroarch_ps2.elf
-          ls -lh retroarch_ps2.elf
           cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
       - name: Upload tonma_ps2.elf artifact
