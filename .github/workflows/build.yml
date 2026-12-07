@@ -62,8 +62,6 @@ jobs:
                 {
                    params->content_path = strdup("cdrom0:\\\\ROM\\\\LOHT.ZIP;1");
                 }
-                params->touched = true;
-                params->no_content = false;
              }"""
           new_code, count = re.subn(pattern, injection, code, count=1)
           assert count == 1, "frontend_ps2_get_env signature not matched"
@@ -71,7 +69,6 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "w") as f:
               f.write(new_code)
           '
-          grep -n -A18 "frontend_ps2_get_env" frontend/drivers/platform_ps2.c
 
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
