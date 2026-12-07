@@ -45,7 +45,7 @@ jobs:
         working-directory: fbalpha2012/svn-current/trunk
         run: |
           python3 - << 'EOF'
-          import os, shutil, subprocess, re
+          import os, shutil, subprocess, re, glob
 
           drv_root = "src/burn/drv"
           keep_dirs = {"irem", "pst90s", "data"}
@@ -54,24 +54,28 @@ jobs:
               if os.path.isdir(full) and entry not in keep_dirs:
                   shutil.rmtree(full)
 
-          with open("src/burner/libretro/retro_common.cpp", "r") as f:
-              rc = f.read()
+          with open("src/burner/libretro/retro_common.cpp", "a") as f:
+              f.write("\nunsigned char NeoSystem = 0;\n")
 
-          rc = '#include "embedded_loht.h"\n' + rc + "\nunsigned char NeoSystem = 0;\n"
-
-          pat = r"(bool\s+retro_load_game\s*\(\s*const\s+struct\s+retro_game_info\s*\*\s*info\s*\)\s*\{)"
-          inj = r"""\1
-             struct retro_game_info mem_info;
-             memset(&mem_info, 0, sizeof(mem_info));
+          # Find the exact .cpp file defining retro_load_game
+          patched = False
+          for cpp_file in glob.glob("src/burner/libretro/*.cpp"):
+              txt = open(cpp_file, "r").read()
+              pat = r"(bool\s+retro_load_game\s*\(\s*const\s+struct\s+retro_game_info\s*\*\s*info\s*\)\s*\{)"
+              if re.search(pat, txt):
+                  inj = r"""\1
+             static struct retro_game_info mem_info;
              mem_info.path = "loht.zip";
              mem_info.data = embedded_loht_zip;
              mem_info.size = embedded_loht_zip_len;
+             mem_info.meta = NULL;
              info = &mem_info;"""
-          rc, cnt = re.subn(pat, inj, rc, count=1)
-          assert cnt == 1, "retro_load_game signature not matched in retro_common.cpp"
-
-          with open("src/burner/libretro/retro_common.cpp", "w") as f:
-              f.write(rc)
+                  txt = '#include "embedded_loht.h"\n' + re.sub(pat, inj, txt, count=1)
+                  open(cpp_file, "w").write(txt)
+                  print(f"Patched retro_load_game in {cpp_file}")
+                  patched = True
+                  break
+          assert patched, "retro_load_game not found in src/burner/libretro/*.cpp"
 
           perl_script = "src/dep/scripts/gamelist.pl"
           if os.path.exists(perl_script):
@@ -108,7 +112,6 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Disable blocking storage/USB/memcard IOP modules since ROM is embedded in RAM
           for drv in ["usb", "memcard", "cdfs", "hdd", "poweroff"]:
               code = re.sub(rf"\b(de)?init_{drv}_driver\s*\([^)]*\)\s*;", f"/* {drv} skipped */", code)
 
