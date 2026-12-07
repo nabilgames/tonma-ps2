@@ -34,6 +34,10 @@ jobs:
               if os.path.isdir(full) and entry not in keep_dirs:
                   shutil.rmtree(full)
 
+          # Provide stub for NeoSystem referenced by retro_common.cpp
+          with open("src/burner/libretro/retro_common.cpp", "a") as f:
+              f.write("\nunsigned char NeoSystem = 0;\n")
+
           # Regenerate driverlist.h so only remaining drivers (Irem) are referenced
           perl_script = "src/dep/scripts/gamelist.pl"
           if os.path.exists(perl_script):
