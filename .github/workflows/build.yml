@@ -33,30 +33,31 @@ jobs:
             STATIC_LINKING=1 -j$(nproc)
           find src -name "*.o" > objs.txt
           mips64r5900el-ps2-elf-ar rcs "$GITHUB_WORKSPACE/libretro_ps2.a" @objs.txt
-          mips64r5900el-ps2-elf-objdump -f "$GITHUB_WORKSPACE/libretro_ps2.a" | head -n 5
 
       - name: Clone stable RetroArch v1.17.0 PS2 frontend
         run: |
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Patch RetroArch to auto-boot cdrom0:\ROM\LOHT.ZIP;1
+      - name: Patch RetroArch PS2 platform to auto-boot cdrom0:\ROM\LOHT.ZIP;1
         working-directory: RetroArch
         run: |
           python3 -c '
-          with open("retroarch.c", "r") as f:
+          with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
-          target = "int rarch_main(int argc, char *argv[], void *data)\n{"
-          injection = """int rarch_main(int argc, char *argv[], void *data)
+          target = "static void frontend_ps2_get_env(int *argc, char *argv[], void *data, void *params_data)\n{"
+          injection = """static void frontend_ps2_get_env(int *argc, char *argv[], void *data, void *params_data)
           {
-             static char *auto_argv[] = { "BOOT.01", "cdrom0:\\\\ROM\\\\LOHT.ZIP;1", NULL };
-             if (argc <= 1) {
-                argc = 2;
-                argv = auto_argv;
+             struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
+             if (params && !params->content_path)
+             {
+                params->touched = true;
+                params->no_content = false;
+                params->content_path = "cdrom0:\\\\ROM\\\\LOHT.ZIP;1";
              }"""
-          assert target in code, "rarch_main signature not found"
+          assert target in code, "frontend_ps2_get_env not found"
           code = code.replace(target, injection, 1)
-          with open("retroarch.c", "w") as f:
+          with open("frontend/drivers/platform_ps2.c", "w") as f:
               f.write(code)
           '
 
