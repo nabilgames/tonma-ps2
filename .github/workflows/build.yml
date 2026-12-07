@@ -61,7 +61,7 @@ jobs:
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Patch RetroArch PS2 platform to init CDFS and auto-boot LOHT.ZIP
+      - name: Patch RetroArch PS2 platform (disable blocking USB & auto-boot ROM)
         working-directory: RetroArch
         run: |
           python3 -c '
@@ -69,7 +69,11 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Ensure valid boot path in argv[0] and mount CDFS before loading ROM
+          # Disable blocking USB driver init that freezes PCSX2 with USBnull
+          code = re.sub(r"init_usb_driver\s*\([^)]*\)\s*;", "/* usb disabled */", code)
+          code = re.sub(r"deinit_usb_driver\s*\([^)]*\)\s*;", "/* usb disabled */", code)
+
+          # Set valid boot path and auto-load cdrom0:\ROM\LOHT.ZIP;1
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
           injection = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
@@ -79,19 +83,9 @@ jobs:
                 *argc = 1;
                 *argv = fake_argv;
              }
-             init_cdfs_driver();
              if (params && !params->content_path)
              {
-                FILE *test_f = fopen("cdfs:/ROM/LOHT.ZIP", "rb");
-                if (test_f)
-                {
-                   fclose(test_f);
-                   params->content_path = strdup("cdfs:/ROM/LOHT.ZIP");
-                }
-                else
-                {
-                   params->content_path = strdup("cdrom0:\\\\ROM\\\\LOHT.ZIP;1");
-                }
+                params->content_path = strdup("cdrom0:\\\\ROM\\\\LOHT.ZIP;1");
              }"""
           new_code, count = re.subn(pattern, injection, code, count=1)
           assert count == 1, "frontend_ps2_get_env signature not matched"
@@ -103,13 +97,14 @@ jobs:
       - name: Build standalone PS2 ELF at 0x00250000
         working-directory: RetroArch
         run: |
-          sed -i 's/init_usb_driver()/init_usb_driver(true)/g; s/deinit_usb_driver()/deinit_usb_driver(true)/g' frontend/drivers/platform_ps2.c
-          sed -i 's/EE_LDFLAGS +=/EE_LDFLAGS += -Wl,-Ttext=0x00250000/g' Makefile.ps2
+          echo "" >> Makefile.ps2
+          echo "LDFLAGS += -Wl,-Ttext=0x00250000" >> Makefile.ps2
           REAL_GCC=$(which mips64r5900el-ps2-elf-gcc)
           printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-discarded-qualifiers "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
           chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
           make -f Makefile.ps2 -j$(nproc)
           mips64r5900el-ps2-elf-strip --strip-all retroarch_ps2.elf
+          mips64r5900el-ps2-elf-readelf -l retroarch_ps2.elf | head -n 15
           cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
       - name: Upload tonma_ps2.elf artifact
