@@ -51,8 +51,6 @@ jobs:
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
              if (params && !params->content_path)
              {
-                params->touched = true;
-                params->no_content = false;
                 params->content_path = "cdrom0:\\\\ROM\\\\LOHT.ZIP;1";
              }"""
           new_code, count = re.subn(pattern, injection, code, count=1)
@@ -60,15 +58,17 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "w") as f:
               f.write(new_code)
           '
+          grep -n -A6 "frontend_ps2_get_env" frontend/drivers/platform_ps2.c
 
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
         run: |
           sed -i 's/init_usb_driver()/init_usb_driver(true)/g; s/deinit_usb_driver()/deinit_usb_driver(true)/g' frontend/drivers/platform_ps2.c
           REAL_GCC=$(which mips64r5900el-ps2-elf-gcc)
-          printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
+          printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-discarded-qualifiers "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
           chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
           make -f Makefile.ps2 -j$(nproc)
+          ls -lh retroarch_ps2.elf
           cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
       - name: Upload tonma_ps2.elf artifact
