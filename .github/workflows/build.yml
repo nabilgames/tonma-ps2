@@ -21,6 +21,16 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/libretro/fbalpha2012.git
 
+      - name: Diagnostic - how drivers are selected in fbalpha2012
+        working-directory: fbalpha2012/svn-current/trunk
+        run: |
+          echo "=== makefile.libretro ==="
+          cat makefile.libretro | head -150
+          echo "=== fichiers M72 ==="
+          find . -iname "*m72*" | head
+          echo "=== liste des drivers ==="
+          grep -rn "d_m72\|m72" --include=*.mk --include=makefile* --include=*.h --include=*.cpp . | grep -v "^./src/burn/drv/irem/d_m72.cpp" | head -30
+
       - name: Compile fbalpha2012 static PS2 core
         working-directory: fbalpha2012/svn-current/trunk
         run: |
@@ -33,13 +43,21 @@ jobs:
             STATIC_LINKING=1 -j$(nproc)
           find src -name "*.o" > objs.txt
           mips64r5900el-ps2-elf-ar rcs "$GITHUB_WORKSPACE/libretro_ps2.a" @objs.txt
+          ls -lh "$GITHUB_WORKSPACE/libretro_ps2.a"
 
       - name: Clone stable RetroArch v1.17.0 PS2 frontend
         run: |
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Patch RetroArch PS2 platform to auto-boot cdrom0:\ROM\LOHT.ZIP;1
+      - name: Diagnostic - rarch_main_wrap and PS2 platform
+        working-directory: RetroArch
+        run: |
+          grep -rn -A30 "^struct rarch_main_wrap" --include=*.h .
+          grep -n -B3 -A15 "frontend_ps2_get_env" frontend/drivers/platform_ps2.c
+          grep -n "libretro\|CORE\|EE_LIBS" Makefile.ps2
+
+      - name: Patch RetroArch PS2 platform to auto-boot the ROM
         working-directory: RetroArch
         run: |
           python3 -c '
@@ -58,7 +76,6 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "w") as f:
               f.write(new_code)
           '
-          grep -n -A6 "frontend_ps2_get_env" frontend/drivers/platform_ps2.c
 
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
@@ -68,6 +85,11 @@ jobs:
           printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-discarded-qualifiers "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
           chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
           make -f Makefile.ps2 -j$(nproc)
+          echo "=== avant strip ==="
+          ls -lh retroarch_ps2.elf
+          mips64r5900el-ps2-elf-size retroarch_ps2.elf
+          mips64r5900el-ps2-elf-strip retroarch_ps2.elf
+          echo "=== apres strip ==="
           ls -lh retroarch_ps2.elf
           cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
