@@ -1,4 +1,4 @@
-name: Build Legend of Hero Tonma PS2 (Lite M72 @ 0x00250000)
+name: Build Legend of Hero Tonma PS2 (Embedded ROM @ 0x00250000)
 
 on:
   push:
@@ -12,6 +12,9 @@ jobs:
       image: ps2dev/ps2dev:latest
 
     steps:
+      - name: Checkout repository (with LOHT.ZIP)
+        uses: actions/checkout@v4
+
       - name: Install build dependencies
         run: |
           apk update
@@ -61,33 +64,44 @@ jobs:
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Patch PS2SDK linkfile to 0x00250000 & mount CDFS in RetroArch
+      - name: Embed LOHT.ZIP into RetroArch & patch PS2 startup
         working-directory: RetroArch
         run: |
+          # Move EE base load address from 0x00100000 to 0x00250000 in PS2SDK linkfile
           find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
 
+          # Convert LOHT.ZIP into a C header embedded_rom.h
+          python3 -c '
+          import os
+          rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "LOHT.ZIP")
+          if not os.path.exists(rom_path):
+              rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "loht.zip")
+          assert os.path.exists(rom_path), "LOHT.ZIP not found in repository root!"
+          data = open(rom_path, "rb").read()
+          with open("embedded_rom.h", "w") as out:
+              out.write("static const unsigned char embedded_loht_zip[] = {\n")
+              for i in range(0, len(data), 16):
+                  chunk = ", ".join(f"0x{b:02x}" for b in data[i:i+16])
+                  out.write(f"  {chunk},\n")
+              out.write("};\n")
+              out.write(f"static const unsigned int embedded_loht_zip_len = {len(data)};\n")
+          print(f"Embedded {len(data)} bytes from {rom_path}")
+          '
+
+          # Patch platform_ps2.c: non-blocking USB + write embedded LOHT.ZIP to ram:/loht.zip or pass directly
           python3 -c '
           import re
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Use non-blocking USB init
+          code = '#include "../../embedded_rom.h"\n' + code
           code = re.sub(r"\binit_usb_driver\s*\([^)]*\)", "init_usb_driver(false)", code)
           code = re.sub(r"\bdeinit_usb_driver\s*\([^)]*\)", "deinit_usb_driver(false)", code)
 
-          # Force init_cdfs_driver() inside frontend_ps2_init after fileXio init
-          code = re.sub(
-              r"(init_fileXio_driver\s*\(\s*\)\s*;)",
-              r"\1\n   init_cdfs_driver();",
-              code,
-              count=1
-          )
-
-          # Set valid boot path and auto-load cdfs:/ROM/LOHT.ZIP
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
           injection = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
-             static char *fake_argv[] = { "cdfs:/BOOT.01", NULL };
+             static char *fake_argv[] = { "mc0:/BOOT.01", NULL };
              if (argc && argv && (*argc <= 0 || !(*argv) || !(*argv)[0]))
              {
                 *argc = 1;
@@ -95,7 +109,14 @@ jobs:
              }
              if (params && !params->content_path)
              {
-                params->content_path = strdup("cdfs:/ROM/LOHT.ZIP");
+                FILE *rf = fopen("mc0:/loht.zip", "wb");
+                if (!rf) rf = fopen("host:loht.zip", "wb");
+                if (rf)
+                {
+                   fwrite(embedded_loht_zip, 1, embedded_loht_zip_len, rf);
+                   fclose(rf);
+                }
+                params->content_path = strdup("mc0:/loht.zip");
              }"""
           new_code, count = re.subn(pattern, injection, code, count=1)
           assert count == 1, "frontend_ps2_get_env signature not matched"
@@ -103,7 +124,6 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "w") as f:
               f.write(new_code)
           '
-          grep -n -C3 "init_cdfs_driver" frontend/drivers/platform_ps2.c
 
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
