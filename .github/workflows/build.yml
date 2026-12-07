@@ -27,7 +27,7 @@ jobs:
       - name: Strip unused arcade drivers (keep Irem M72 only)
         working-directory: fbalpha2012/svn-current/trunk
         run: |
-          python3 -c '
+          python3 - << 'EOF'
           import os, shutil, subprocess
 
           drv_root = "src/burn/drv"
@@ -44,7 +44,7 @@ jobs:
           if os.path.exists(perl_script):
               irem_files = [os.path.join("src/burn/drv/irem", f) for f in os.listdir("src/burn/drv/irem") if f.endswith(".cpp")]
               subprocess.run(["perl", perl_script, "-o", "src/dep/generated/driverlist.h"] + irem_files, check=True)
-          '
+          EOF
 
       - name: Compile fbalpha2012 Lite static PS2 core
         working-directory: fbalpha2012/svn-current/trunk
@@ -69,8 +69,9 @@ jobs:
         run: |
           find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
 
-          python3 -c '
-          import os
+          python3 - << 'EOF'
+          import os, re
+
           rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "LOHT.ZIP")
           if not os.path.exists(rom_path):
               rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "loht.zip")
@@ -84,29 +85,22 @@ jobs:
               out.write("};\n")
               out.write(f"static const unsigned int embedded_loht_zip_len = {len(data)};\n")
           print(f"Embedded {len(data)} bytes from {rom_path}")
-          '
 
-          python3 -c '
-          import re
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          inc_line = chr(35) + "include <debug.h>\n" + chr(35) + "include " + chr(34) + "../../embedded_rom.h" + chr(34) + "\n"
-          code = inc_line + code
+          header = '#include <debug.h>\n#include "../../embedded_rom.h"\n'
+          code = header + code
           code = re.sub(r"\binit_usb_driver\s*\([^)]*\)", "init_usb_driver(false)", code)
           code = re.sub(r"\bdeinit_usb_driver\s*\([^)]*\)", "deinit_usb_driver(false)", code)
 
-          # Initialize debug screen & write embedded ROM after memcard driver is mounted in frontend_ps2_init
-          init_pat = r"(frontend_ps2_init\s*\([^)]*\)\s*\{)"
-          init_inj = r"""\1
+          init_code = r'''
              init_scr();
-             scr_printf("\n\n  [BOOT.01] Starting Legend of Hero Tonma PS2...\n");"""
-          code, c1 = re.subn(init_pat, init_inj, code, count=1)
+             scr_printf("\n\n  [BOOT.01] Starting Legend of Hero Tonma PS2...\n");'''
+          code, c1 = re.subn(r"(frontend_ps2_init\s*\([^)]*\)\s*\{)", lambda m: m.group(1) + init_code, code, count=1)
           assert c1 == 1, "frontend_ps2_init not matched"
 
-          # Write embedded_loht_zip right after init_memcard_driver
-          mc_pat = r"(init_memcard_driver\s*\([^)]*\)\s*;)"
-          mc_inj = r"""\1
+          mc_code = r'''
              scr_printf("  [BOOT.01] Writing embedded LOHT.ZIP (%u bytes) to mc0:/loht.zip...\n", embedded_loht_zip_len);
              {
                 FILE *rf = fopen("mc0:/loht.zip", "wb");
@@ -121,13 +115,11 @@ jobs:
                 {
                    scr_printf("  [BOOT.01] ERROR: Cannot open mc0:/loht.zip for writing!\n");
                 }
-             }"""
-          code, c2 = re.subn(mc_pat, mc_inj, code, count=1)
+             }'''
+          code, c2 = re.subn(r"(init_memcard_driver\s*\([^)]*\)\s*;)", lambda m: m.group(1) + mc_code, code, count=1)
           assert c2 == 1, "init_memcard_driver not matched"
 
-          # Set valid boot path and point RetroArch to mc0:/loht.zip
-          env_pat = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
-          env_inj = r"""\1
+          env_code = r'''
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
              static char *fake_argv[] = { "mc0:/BOOT.01", NULL };
              if (argc && argv && (*argc <= 0 || !(*argv) || !(*argv)[0]))
@@ -138,13 +130,13 @@ jobs:
              if (params && !params->content_path)
              {
                 params->content_path = strdup("mc0:/loht.zip");
-             }"""
-          code, c3 = re.subn(env_pat, env_inj, code, count=1)
+             }'''
+          code, c3 = re.subn(r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)", lambda m: m.group(1) + env_code, code, count=1)
           assert c3 == 1, "frontend_ps2_get_env not matched"
 
           with open("frontend/drivers/platform_ps2.c", "w") as f:
               f.write(code)
-          '
+          EOF
 
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
