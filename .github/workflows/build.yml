@@ -57,8 +57,9 @@ jobs:
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
         run: |
-          sed -i 's/ee-gcc/ee-gcc -Wno-incompatible-pointer-types -Wno-implicit-function-declaration/g' Makefile.ps2
-          sed -i 's/mips64r5900el-ps2-elf-gcc/mips64r5900el-ps2-elf-gcc -Wno-incompatible-pointer-types -Wno-implicit-function-declaration/g' Makefile.ps2
+          REAL_GCC=$(which mips64r5900el-ps2-elf-gcc)
+          printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
+          chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
           make -f Makefile.ps2 -j$(nproc)
           cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
