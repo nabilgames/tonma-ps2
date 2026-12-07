@@ -1,4 +1,4 @@
-name: Build Legend of Hero Tonma PS2 (Embedded ROM @ 0x00250000)
+name: Build Legend of Hero Tonma PS2 (Direct RAM ROM @ 0x00250000)
 
 on:
   push:
@@ -20,15 +20,32 @@ jobs:
           apk update
           apk add --no-cache git make gcc g++ patch python3 perl
 
-      - name: Clone fbalpha2012 core
+      - name: Clone fbalpha2012 core & embed LOHT.ZIP in RAM
         run: |
           git clone --depth 1 https://github.com/libretro/fbalpha2012.git
+          python3 - << 'EOF'
+          import os
+          rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "LOHT.ZIP")
+          if not os.path.exists(rom_path):
+              rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "loht.zip")
+          assert os.path.exists(rom_path), "LOHT.ZIP not found!"
+          data = open(rom_path, "rb").read()
+          hdr = "fbalpha2012/svn-current/trunk/src/burner/libretro/embedded_loht.h"
+          with open(hdr, "w") as out:
+              out.write("static const unsigned char embedded_loht_zip[] = {\n")
+              for i in range(0, len(data), 16):
+                  chunk = ", ".join(f"0x{b:02x}" for b in data[i:i+16])
+                  out.write(f"  {chunk},\n")
+              out.write("};\n")
+              out.write(f"static const size_t embedded_loht_zip_len = {len(data)};\n")
+          print(f"Generated {hdr} ({len(data)} bytes)")
+          EOF
 
-      - name: Strip unused arcade drivers (keep Irem M72 only)
+      - name: Strip unused arcade drivers & patch fbalpha2012 to load embedded ROM
         working-directory: fbalpha2012/svn-current/trunk
         run: |
           python3 - << 'EOF'
-          import os, shutil, subprocess
+          import os, shutil, subprocess, re
 
           drv_root = "src/burn/drv"
           keep_dirs = {"irem", "pst90s", "data"}
@@ -37,8 +54,24 @@ jobs:
               if os.path.isdir(full) and entry not in keep_dirs:
                   shutil.rmtree(full)
 
-          with open("src/burner/libretro/retro_common.cpp", "a") as f:
-              f.write("\nunsigned char NeoSystem = 0;\n")
+          with open("src/burner/libretro/retro_common.cpp", "r") as f:
+              rc = f.read()
+
+          rc = '#include "embedded_loht.h"\n' + rc + "\nunsigned char NeoSystem = 0;\n"
+
+          pat = r"(bool\s+retro_load_game\s*\(\s*const\s+struct\s+retro_game_info\s*\*\s*info\s*\)\s*\{)"
+          inj = r"""\1
+             struct retro_game_info mem_info;
+             memset(&mem_info, 0, sizeof(mem_info));
+             mem_info.path = "loht.zip";
+             mem_info.data = embedded_loht_zip;
+             mem_info.size = embedded_loht_zip_len;
+             info = &mem_info;"""
+          rc, cnt = re.subn(pat, inj, rc, count=1)
+          assert cnt == 1, "retro_load_game signature not matched in retro_common.cpp"
+
+          with open("src/burner/libretro/retro_common.cpp", "w") as f:
+              f.write(rc)
 
           perl_script = "src/dep/scripts/gamelist.pl"
           if os.path.exists(perl_script):
@@ -64,63 +97,24 @@ jobs:
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Embed LOHT.ZIP into RetroArch & patch PS2 startup
+      - name: Patch PS2SDK linkfile & strip blocking storage/USB IOP drivers
         working-directory: RetroArch
         run: |
           find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
 
           python3 - << 'EOF'
-          import os, re
-
-          rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "LOHT.ZIP")
-          if not os.path.exists(rom_path):
-              rom_path = os.path.join(os.environ["GITHUB_WORKSPACE"], "loht.zip")
-          assert os.path.exists(rom_path), "LOHT.ZIP not found in repository root!"
-          data = open(rom_path, "rb").read()
-          with open("embedded_rom.h", "w") as out:
-              out.write("static const unsigned char embedded_loht_zip[] = {\n")
-              for i in range(0, len(data), 16):
-                  chunk = ", ".join(f"0x{b:02x}" for b in data[i:i+16])
-                  out.write(f"  {chunk},\n")
-              out.write("};\n")
-              out.write(f"static const unsigned int embedded_loht_zip_len = {len(data)};\n")
-          print(f"Embedded {len(data)} bytes from {rom_path}")
+          import re
 
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          header = '#include <stdio.h>\n#include "../../embedded_rom.h"\n'
-          code = header + code
-          code = re.sub(r"\binit_usb_driver\s*\([^)]*\)", "init_usb_driver(false)", code)
-          code = re.sub(r"\bdeinit_usb_driver\s*\([^)]*\)", "deinit_usb_driver(false)", code)
-
-          init_code = r'''
-             printf("[BOOT.01] Starting Legend of Hero Tonma PS2...\n");'''
-          code, c1 = re.subn(r"(frontend_ps2_init\s*\([^)]*\)\s*\{)", lambda m: m.group(1) + init_code, code, count=1)
-          assert c1 == 1, "frontend_ps2_init not matched"
-
-          mc_code = r'''
-             printf("[BOOT.01] Writing embedded LOHT.ZIP (%u bytes) to mc0:/loht.zip...\n", embedded_loht_zip_len);
-             {
-                FILE *rf = fopen("mc0:/loht.zip", "wb");
-                if (!rf) rf = fopen("mc1:/loht.zip", "wb");
-                if (rf)
-                {
-                   size_t w = fwrite(embedded_loht_zip, 1, embedded_loht_zip_len, rf);
-                   fclose(rf);
-                   printf("[BOOT.01] ROM written OK (%u bytes).\n", (unsigned)w);
-                }
-                else
-                {
-                   printf("[BOOT.01] ERROR: Cannot open mc0:/loht.zip for writing!\n");
-                }
-             }'''
-          code, c2 = re.subn(r"(init_memcard_driver\s*\([^)]*\)\s*;)", lambda m: m.group(1) + mc_code, code, count=1)
-          assert c2 == 1, "init_memcard_driver not matched"
+          # Disable blocking storage/USB/memcard IOP modules since ROM is embedded in RAM
+          for drv in ["usb", "memcard", "cdfs", "hdd", "poweroff"]:
+              code = re.sub(rf"\b(de)?init_{drv}_driver\s*\([^)]*\)\s*;", f"/* {drv} skipped */", code)
 
           env_code = r'''
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
-             static char *fake_argv[] = { "mc0:/BOOT.01", NULL };
+             static char *fake_argv[] = { "host:BOOT.01", NULL };
              if (argc && argv && (*argc <= 0 || !(*argv) || !(*argv)[0]))
              {
                 *argc = 1;
@@ -128,7 +122,8 @@ jobs:
              }
              if (params && !params->content_path)
              {
-                params->content_path = strdup("mc0:/loht.zip");
+                params->content_path = strdup("loht.zip");
+                params->no_content = false;
              }'''
           code, c3 = re.subn(r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)", lambda m: m.group(1) + env_code, code, count=1)
           assert c3 == 1, "frontend_ps2_get_env not matched"
