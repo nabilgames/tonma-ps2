@@ -61,7 +61,7 @@ jobs:
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Patch PS2SDK linkfile to 0x00250000 & RetroArch PS2 platform
+      - name: Patch PS2SDK linkfile to 0x00250000 & mount CDFS in RetroArch
         working-directory: RetroArch
         run: |
           find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
@@ -75,11 +75,19 @@ jobs:
           code = re.sub(r"\binit_usb_driver\s*\([^)]*\)", "init_usb_driver(false)", code)
           code = re.sub(r"\bdeinit_usb_driver\s*\([^)]*\)", "deinit_usb_driver(false)", code)
 
+          # Force init_cdfs_driver() inside frontend_ps2_init after fileXio init
+          code = re.sub(
+              r"(init_fileXio_driver\s*\(\s*\)\s*;)",
+              r"\1\n   init_cdfs_driver();",
+              code,
+              count=1
+          )
+
           # Set valid boot path and auto-load cdfs:/ROM/LOHT.ZIP
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
           injection = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
-             static char *fake_argv[] = { "cdrom0:\\\\BOOT.01;1", NULL };
+             static char *fake_argv[] = { "cdfs:/BOOT.01", NULL };
              if (argc && argv && (*argc <= 0 || !(*argv) || !(*argv)[0]))
              {
                 *argc = 1;
@@ -95,6 +103,7 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "w") as f:
               f.write(new_code)
           '
+          grep -n -C3 "init_cdfs_driver" frontend/drivers/platform_ps2.c
 
       - name: Build standalone PS2 ELF
         working-directory: RetroArch
