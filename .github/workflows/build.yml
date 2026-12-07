@@ -69,9 +69,8 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Disable blocking USB driver init that freezes PCSX2 with USBnull
-          code = re.sub(r"init_usb_driver\s*\([^)]*\)\s*;", "/* usb disabled */", code)
-          code = re.sub(r"deinit_usb_driver\s*\([^)]*\)\s*;", "/* usb disabled */", code)
+          # Disable blocking USB driver init/deinit cleanly using word boundaries
+          code = re.sub(r"\b(de)?init_usb_driver\s*\([^)]*\)\s*;", "/* usb disabled */", code)
 
           # Set valid boot path and auto-load cdrom0:\ROM\LOHT.ZIP;1
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
