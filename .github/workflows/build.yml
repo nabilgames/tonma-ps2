@@ -69,9 +69,16 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
+          # Ensure valid boot path in argv[0] and mount CDFS before loading ROM
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
           injection = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
+             static char *fake_argv[] = { "cdrom0:\\\\BOOT.01;1", NULL };
+             if (argc && argv && (*argc <= 0 || !(*argv) || !(*argv)[0]))
+             {
+                *argc = 1;
+                *argv = fake_argv;
+             }
              init_cdfs_driver();
              if (params && !params->content_path)
              {
