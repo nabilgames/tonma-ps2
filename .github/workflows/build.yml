@@ -29,9 +29,9 @@ jobs:
           mips64r5900el-ps2-elf-ar rcs "$GITHUB_WORKSPACE/libretro_ps2.a" @objs.txt
           ls -lh "$GITHUB_WORKSPACE/libretro_ps2.a"
 
-      - name: Clone RetroArch PS2 frontend
+      - name: Clone stable RetroArch v1.17.0 PS2 frontend
         run: |
-          git clone --depth 1 https://github.com/nabilgames/RetroArch.git
+          git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
       - name: Patch RetroArch to auto-boot cdrom0:\ROM\LOHT.ZIP;1
