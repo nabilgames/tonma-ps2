@@ -1,4 +1,4 @@
-name: Build Legend of Hero Tonma PS2 (Lite M72)
+name: Build Legend of Hero Tonma PS2 (Lite M72 @ 0x00250000)
 
 on:
   push:
@@ -61,18 +61,21 @@ jobs:
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Patch RetroArch PS2 platform (disable blocking USB & auto-boot ROM)
+      - name: Patch PS2SDK linkfile to 0x00250000 & RetroArch PS2 platform
         working-directory: RetroArch
         run: |
+          # Move EE base load address from 0x00100000 to 0x00250000 in PS2SDK linkfile
+          find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
+
           python3 -c '
           import re
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Disable blocking USB driver init/deinit cleanly using word boundaries
+          # Disable blocking USB driver init/deinit cleanly
           code = re.sub(r"\b(de)?init_usb_driver\s*\([^)]*\)\s*;", "/* usb disabled */", code)
 
-          # Set valid boot path and auto-load cdrom0:\ROM\LOHT.ZIP;1
+          # Set valid boot path and auto-load LOHT.ZIP from cdfs or cdrom0
           pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
           injection = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
@@ -84,7 +87,16 @@ jobs:
              }
              if (params && !params->content_path)
              {
-                params->content_path = strdup("cdrom0:\\\\ROM\\\\LOHT.ZIP;1");
+                FILE *test_f = fopen("cdfs:/ROM/LOHT.ZIP", "rb");
+                if (test_f)
+                {
+                   fclose(test_f);
+                   params->content_path = strdup("cdfs:/ROM/LOHT.ZIP");
+                }
+                else
+                {
+                   params->content_path = strdup("cdrom0:\\\\ROM\\\\LOHT.ZIP;1");
+                }
              }"""
           new_code, count = re.subn(pattern, injection, code, count=1)
           assert count == 1, "frontend_ps2_get_env signature not matched"
@@ -93,11 +105,9 @@ jobs:
               f.write(new_code)
           '
 
-      - name: Build standalone PS2 ELF at 0x00250000
+      - name: Build standalone PS2 ELF
         working-directory: RetroArch
         run: |
-          echo "" >> Makefile.ps2
-          echo "LDFLAGS += -Wl,-Ttext=0x00250000" >> Makefile.ps2
           REAL_GCC=$(which mips64r5900el-ps2-elf-gcc)
           printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-discarded-qualifiers "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
           chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
