@@ -91,13 +91,43 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          inc_line = chr(35) + "include " + chr(34) + "../../embedded_rom.h" + chr(34) + "\n"
+          inc_line = chr(35) + "include <debug.h>\n" + chr(35) + "include " + chr(34) + "../../embedded_rom.h" + chr(34) + "\n"
           code = inc_line + code
           code = re.sub(r"\binit_usb_driver\s*\([^)]*\)", "init_usb_driver(false)", code)
           code = re.sub(r"\bdeinit_usb_driver\s*\([^)]*\)", "deinit_usb_driver(false)", code)
 
-          pattern = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
-          injection = r"""\1
+          # Initialize debug screen & write embedded ROM after memcard driver is mounted in frontend_ps2_init
+          init_pat = r"(frontend_ps2_init\s*\([^)]*\)\s*\{)"
+          init_inj = r"""\1
+             init_scr();
+             scr_printf("\n\n  [BOOT.01] Starting Legend of Hero Tonma PS2...\n");"""
+          code, c1 = re.subn(init_pat, init_inj, code, count=1)
+          assert c1 == 1, "frontend_ps2_init not matched"
+
+          # Write embedded_loht_zip right after init_memcard_driver
+          mc_pat = r"(init_memcard_driver\s*\([^)]*\)\s*;)"
+          mc_inj = r"""\1
+             scr_printf("  [BOOT.01] Writing embedded LOHT.ZIP (%u bytes) to mc0:/loht.zip...\n", embedded_loht_zip_len);
+             {
+                FILE *rf = fopen("mc0:/loht.zip", "wb");
+                if (!rf) rf = fopen("mc1:/loht.zip", "wb");
+                if (rf)
+                {
+                   size_t w = fwrite(embedded_loht_zip, 1, embedded_loht_zip_len, rf);
+                   fclose(rf);
+                   scr_printf("  [BOOT.01] ROM written OK (%u bytes).\n", (unsigned)w);
+                }
+                else
+                {
+                   scr_printf("  [BOOT.01] ERROR: Cannot open mc0:/loht.zip for writing!\n");
+                }
+             }"""
+          code, c2 = re.subn(mc_pat, mc_inj, code, count=1)
+          assert c2 == 1, "init_memcard_driver not matched"
+
+          # Set valid boot path and point RetroArch to mc0:/loht.zip
+          env_pat = r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)"
+          env_inj = r"""\1
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
              static char *fake_argv[] = { "mc0:/BOOT.01", NULL };
              if (argc && argv && (*argc <= 0 || !(*argv) || !(*argv)[0]))
@@ -107,20 +137,13 @@ jobs:
              }
              if (params && !params->content_path)
              {
-                FILE *rf = fopen("mc0:/loht.zip", "wb");
-                if (!rf) rf = fopen("host:loht.zip", "wb");
-                if (rf)
-                {
-                   fwrite(embedded_loht_zip, 1, embedded_loht_zip_len, rf);
-                   fclose(rf);
-                }
                 params->content_path = strdup("mc0:/loht.zip");
              }"""
-          new_code, count = re.subn(pattern, injection, code, count=1)
-          assert count == 1, "frontend_ps2_get_env signature not matched"
+          code, c3 = re.subn(env_pat, env_inj, code, count=1)
+          assert c3 == 1, "frontend_ps2_get_env not matched"
 
           with open("frontend/drivers/platform_ps2.c", "w") as f:
-              f.write(new_code)
+              f.write(code)
           '
 
       - name: Build standalone PS2 ELF
