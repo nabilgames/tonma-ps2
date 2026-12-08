@@ -57,20 +57,20 @@ jobs:
           with open("src/burner/libretro/retro_common.cpp", "a") as f:
               f.write("\nunsigned char NeoSystem = 0;\n")
 
-          # Find the exact .cpp file defining retro_load_game
+          # Patch retro_load_game in libretro.cpp regardless of RETRO_API / parameter formatting
           patched = False
           for cpp_file in glob.glob("src/burner/libretro/*.cpp"):
               txt = open(cpp_file, "r").read()
-              pat = r"(bool\s+retro_load_game\s*\(\s*const\s+struct\s+retro_game_info\s*\*\s*info\s*\)\s*\{)"
-              if re.search(pat, txt):
+              pat = r"(retro_load_game\s*\([^)]*?\binfo\b[^)]*\)\s*\{)"
+              if re.search(pat, txt, flags=re.DOTALL):
                   inj = r"""\1
              static struct retro_game_info mem_info;
              mem_info.path = "loht.zip";
              mem_info.data = embedded_loht_zip;
              mem_info.size = embedded_loht_zip_len;
-             mem_info.meta = NULL;
+             mem_info.meta = 0;
              info = &mem_info;"""
-                  txt = '#include "embedded_loht.h"\n' + re.sub(pat, inj, txt, count=1)
+                  txt = '#include <stddef.h>\n#include "embedded_loht.h"\n' + re.sub(pat, inj, txt, count=1, flags=re.DOTALL)
                   open(cpp_file, "w").write(txt)
                   print(f"Patched retro_load_game in {cpp_file}")
                   patched = True
