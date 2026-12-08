@@ -57,7 +57,6 @@ jobs:
           with open("src/burner/libretro/retro_common.cpp", "a") as f:
               f.write("\nunsigned char NeoSystem = 0;\n")
 
-          # Patch retro_load_game in libretro.cpp regardless of RETRO_API / parameter formatting
           patched = False
           for cpp_file in glob.glob("src/burner/libretro/*.cpp"):
               txt = open(cpp_file, "r").read()
@@ -112,8 +111,9 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
+          # Replace blocking storage/USB calls with valid no-op statements (void)0;
           for drv in ["usb", "memcard", "cdfs", "hdd", "poweroff"]:
-              code = re.sub(rf"\b(de)?init_{drv}_driver\s*\([^)]*\)\s*;", f"/* {drv} skipped */", code)
+              code = re.sub(rf"\b(de)?init_{drv}_driver\s*\([^)]*\)\s*;", "(void)0;", code)
 
           env_code = r'''
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
@@ -126,7 +126,6 @@ jobs:
              if (params && !params->content_path)
              {
                 params->content_path = strdup("loht.zip");
-                params->no_content = false;
              }'''
           code, c3 = re.subn(r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)", lambda m: m.group(1) + env_code, code, count=1)
           assert c3 == 1, "frontend_ps2_get_env not matched"
