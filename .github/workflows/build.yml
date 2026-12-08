@@ -95,11 +95,27 @@ jobs:
 
       - name: Build native standalone PS2 launcher (gsKit + libpad + audsrv)
         run: |
-          # Move PS2SDK load address to 0x00250000 to avoid overlap with NBIL_004.10
           find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
 
           mkdir -p ps2_standalone
           cat << 'EOF' > ps2_standalone/main.cpp
+          #include <stdint.h>
+          #include <stdbool.h>
+          #include <stddef.h>
+          #include <stdarg.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <malloc.h>
+
+          typedef uint8_t  u8;
+          typedef uint16_t u16;
+          typedef uint32_t u32;
+          typedef uint64_t u64;
+          typedef int8_t   s8;
+          typedef int16_t  s16;
+          typedef int32_t  s32;
+          typedef int64_t  s64;
+
           #include <tamtypes.h>
           #include <kernel.h>
           #include <sifrpc.h>
@@ -111,12 +127,7 @@ jobs:
           #include <audsrv.h>
           #include <gsKit.h>
           #include <dmaKit.h>
-          #include <malloc.h>
-          #include <stdio.h>
-          #include <string.h>
-          #include <stdarg.h>
-          #include <stdbool.h>
-          #include <stdint.h>
+          #include <gsToolkit.h>
 
           extern "C" {
           struct retro_game_info {
@@ -181,20 +192,20 @@ jobs:
 
           static bool env_cb(unsigned cmd, void *data) {
               switch (cmd) {
-                  case 10: // RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
-                      if (data) *(unsigned*)data = 2; // RETRO_PIXEL_FORMAT_RGB565
+                  case 10:
+                      if (data) *(unsigned*)data = 2;
                       return true;
-                  case 9:  // RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY
-                  case 31: // RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY
+                  case 9:
+                  case 31:
                       if (data) *(const char**)data = "host:";
                       return true;
-                  case 15: // RETRO_ENVIRONMENT_GET_VARIABLE
+                  case 15:
                       if (data) ((struct retro_variable*)data)->value = NULL;
                       return false;
-                  case 16: // RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE
+                  case 16:
                       if (data) *(bool*)data = false;
                       return true;
-                  case 27: // RETRO_ENVIRONMENT_GET_LOG_INTERFACE
+                  case 27:
                       if (data) *(void**)data = (void*)retro_log_dummy;
                       return true;
                   default:
@@ -215,7 +226,6 @@ jobs:
                   uint16_t *dst = texBuf + y * 512;
                   for (unsigned x = 0; x < width; x++) {
                       uint16_t c = row[x];
-                      // Convert RGB565 (RRRRRGGGGGGBBBBB) to PS2 PSMCT16 (ABBBBBGGGGGRRRRR)
                       uint16_t r = (c >> 11) & 0x1F;
                       uint16_t g = (c >> 6)  & 0x1F;
                       uint16_t b = c & 0x1F;
@@ -224,7 +234,7 @@ jobs:
               }
               FlushCache(0);
 
-              gsKit_texture_send_inline(gsGlobal, texBuf, 512, 512, frameTex.Vram, GS_PSM_CT16, 1, GS_CLUT_NONE);
+              gsKit_texture_upload(gsGlobal, &frameTex);
               gsKit_clear(gsGlobal, GS_SETREG_RGBAQ(0x00, 0x00, 0x00, 0x00, 0x00));
               gsKit_prim_sprite_texture(gsGlobal, &frameTex,
                   0.0f, 0.0f, 0.0f, 0.0f,
@@ -260,16 +270,16 @@ jobs:
           static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
               if (port != 0) return 0;
               switch (id) {
-                  case 0:  return (padButtons & PAD_SQUARE)   ? 1 : 0; // B / Attack
-                  case 1:  return (padButtons & PAD_CROSS)    ? 1 : 0; // Y / Jump
-                  case 2:  return (padButtons & PAD_SELECT)   ? 1 : 0; // Coin
-                  case 3:  return (padButtons & PAD_START)    ? 1 : 0; // Start
+                  case 0:  return (padButtons & PAD_SQUARE)   ? 1 : 0;
+                  case 1:  return (padButtons & PAD_CROSS)    ? 1 : 0;
+                  case 2:  return (padButtons & PAD_SELECT)   ? 1 : 0;
+                  case 3:  return (padButtons & PAD_START)    ? 1 : 0;
                   case 4:  return (padButtons & PAD_UP)       ? 1 : 0;
                   case 5:  return (padButtons & PAD_DOWN)     ? 1 : 0;
                   case 6:  return (padButtons & PAD_LEFT)     ? 1 : 0;
                   case 7:  return (padButtons & PAD_RIGHT)    ? 1 : 0;
-                  case 8:  return (padButtons & PAD_CIRCLE)   ? 1 : 0; // A
-                  case 9:  return (padButtons & PAD_TRIANGLE) ? 1 : 0; // X
+                  case 8:  return (padButtons & PAD_CIRCLE)   ? 1 : 0;
+                  case 9:  return (padButtons & PAD_TRIANGLE) ? 1 : 0;
                   default: return 0;
               }
           }
@@ -314,6 +324,7 @@ jobs:
               frameTex.Height = 512;
               frameTex.PSM = GS_PSM_CT16;
               frameTex.Filter = GS_FILTER_LINEAR;
+              frameTex.Mem = (u32*)texBuf;
               frameTex.Vram = gsKit_vram_alloc(gsGlobal, gsKit_texture_size(512, 512, GS_PSM_CT16), GSKIT_ALLOC_USERBUFFER);
           }
 
@@ -359,7 +370,7 @@ jobs:
             "$GITHUB_WORKSPACE/libretro_ps2.a" \
             -L/usr/local/ps2dev/ps2sdk/ee/lib \
             -L/usr/local/ps2dev/gsKit/lib \
-            -lgskit -ldmakit -lpad -laudsrv -lpatches -lm -lc -lkernel \
+            -lgskit -lgskit_toolkit -ldmakit -lpad -laudsrv -lpatches -lm -lc -lkernel \
             -o "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
           mips64r5900el-ps2-elf-strip --strip-all "$GITHUB_WORKSPACE/tonma_ps2.elf"
