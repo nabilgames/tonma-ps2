@@ -1,4 +1,4 @@
-name: Build Legend of Hero Tonma PS2 (fmemopen RAM ROM @ 0x00250000)
+name: Build Standalone Legend of Hero Tonma PS2 (Native gsKit + fba2012)
 
 on:
   push:
@@ -38,7 +38,7 @@ jobs:
                   out.write(f"  {chunk},\n")
               out.write("};\n")
               out.write(f"static const size_t embedded_loht_zip_len = {len(data)};\n")
-          print(f"Generated {hdr} ({len(data)} bytes)")
+          print(f"Embedded {len(data)} bytes into {hdr}")
           EOF
 
       - name: Strip unused arcade drivers & hook fmemopen in fbalpha2012
@@ -57,7 +57,6 @@ jobs:
           with open("src/burner/libretro/retro_common.cpp", "a") as f:
               f.write("\nunsigned char NeoSystem = 0;\n")
 
-          # Intercept fopen() across fbalpha2012 (including minizip ioapi.c) so any access to loht.zip opens embedded_loht_zip in RAM via fmemopen
           shim = '''#ifndef FBA_MEMROM_SHIM_H
           #define FBA_MEMROM_SHIM_H
           #include <stdio.h>
@@ -94,53 +93,277 @@ jobs:
           find src -name "*.o" > objs.txt
           mips64r5900el-ps2-elf-ar rcs "$GITHUB_WORKSPACE/libretro_ps2.a" @objs.txt
 
-      - name: Clone stable RetroArch v1.17.0 PS2 frontend
+      - name: Build native standalone PS2 launcher (gsKit + libpad + audsrv)
         run: |
-          git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
-          cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
-
-      - name: Patch PS2SDK linkfile & RetroArch PS2 startup
-        working-directory: RetroArch
-        run: |
+          # Move PS2SDK load address to 0x00250000 to avoid overlap with NBIL_004.10
           find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
 
-          python3 - << 'EOF'
-          import re
+          mkdir -p ps2_standalone
+          cat << 'EOF' > ps2_standalone/main.cpp
+          #include <tamtypes.h>
+          #include <kernel.h>
+          #include <sifrpc.h>
+          #include <loadfile.h>
+          #include <iopheap.h>
+          #include <iopcontrol.h>
+          #include <sbv_patches.h>
+          #include <libpad.h>
+          #include <audsrv.h>
+          #include <gsKit.h>
+          #include <dmaKit.h>
+          #include <malloc.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <stdarg.h>
+          #include <stdbool.h>
+          #include <stdint.h>
 
-          with open("frontend/drivers/platform_ps2.c", "r") as f:
-              code = f.read()
+          extern "C" {
+          struct retro_game_info {
+              const char *path;
+              const void *data;
+              size_t size;
+              const char *meta;
+          };
+          struct retro_game_geometry {
+              unsigned base_width;
+              unsigned base_height;
+              unsigned max_width;
+              unsigned max_height;
+              float aspect_ratio;
+          };
+          struct retro_system_timing {
+              double fps;
+              double sample_rate;
+          };
+          struct retro_system_av_info {
+              struct retro_game_geometry geometry;
+              struct retro_system_timing timing;
+          };
+          struct retro_variable {
+              const char *key;
+              const char *value;
+          };
 
-          for drv in ["usb", "memcard", "cdfs", "hdd", "poweroff"]:
-              code = re.sub(rf"\b(de)?init_{drv}_driver\s*\([^)]*\)\s*;", "0;", code)
+          typedef bool (*retro_environment_t)(unsigned cmd, void *data);
+          typedef void (*retro_video_refresh_t)(const void *data, unsigned width, unsigned height, size_t pitch);
+          typedef void (*retro_audio_sample_t)(int16_t left, int16_t right);
+          typedef size_t (*retro_audio_sample_batch_t)(const int16_t *data, size_t frames);
+          typedef void (*retro_input_poll_t)(void);
+          typedef int16_t (*retro_input_state_t)(unsigned port, unsigned device, unsigned index, unsigned id);
 
-          env_code = r'''
-             struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
-             static char *fake_argv[] = { "host:BOOT.01", NULL };
-             if (argc && argv && (*argc <= 0 || !(*argv) || !(*argv)[0]))
-             {
-                *argc = 1;
-                *argv = fake_argv;
-             }
-             if (params && !params->content_path)
-             {
-                params->content_path = strdup("loht.zip");
-             }'''
-          code, c3 = re.subn(r"(frontend_ps2_get_env\s*\([^)]*\)\s*\{)", lambda m: m.group(1) + env_code, code, count=1)
-          assert c3 == 1, "frontend_ps2_get_env not matched"
+          void retro_set_environment(retro_environment_t);
+          void retro_set_video_refresh(retro_video_refresh_t);
+          void retro_set_audio_sample(retro_audio_sample_t);
+          void retro_set_audio_sample_batch(retro_audio_sample_batch_t);
+          void retro_set_input_poll(retro_input_poll_t);
+          void retro_set_input_state(retro_input_state_t);
+          void retro_init(void);
+          bool retro_load_game(const struct retro_game_info *game);
+          void retro_get_system_av_info(struct retro_system_av_info *info);
+          void retro_run(void);
+          }
 
-          with open("frontend/drivers/platform_ps2.c", "w") as f:
-              f.write(code)
+          static GSGLOBAL *gsGlobal = NULL;
+          static GSTEXTURE frameTex;
+          static uint16_t *texBuf = NULL;
+          static unsigned curW = 384, curH = 256;
+          static char padBuf[256] __attribute__((aligned(64)));
+          static uint32_t padButtons = 0;
+          static bool audioReady = false;
+
+          static void retro_log_dummy(unsigned level, const char *fmt, ...) {
+              va_list ap;
+              va_start(ap, fmt);
+              vprintf(fmt, ap);
+              va_end(ap);
+          }
+
+          static bool env_cb(unsigned cmd, void *data) {
+              switch (cmd) {
+                  case 10: // RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
+                      if (data) *(unsigned*)data = 2; // RETRO_PIXEL_FORMAT_RGB565
+                      return true;
+                  case 9:  // RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY
+                  case 31: // RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY
+                      if (data) *(const char**)data = "host:";
+                      return true;
+                  case 15: // RETRO_ENVIRONMENT_GET_VARIABLE
+                      if (data) ((struct retro_variable*)data)->value = NULL;
+                      return false;
+                  case 16: // RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE
+                      if (data) *(bool*)data = false;
+                      return true;
+                  case 27: // RETRO_ENVIRONMENT_GET_LOG_INTERFACE
+                      if (data) *(void**)data = (void*)retro_log_dummy;
+                      return true;
+                  default:
+                      return false;
+              }
+          }
+
+          static void video_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
+              if (!data || !gsGlobal || !texBuf) return;
+              if (width > 512) width = 512;
+              if (height > 512) height = 512;
+              curW = width;
+              curH = height;
+
+              const uint8_t *src = (const uint8_t*)data;
+              for (unsigned y = 0; y < height; y++) {
+                  const uint16_t *row = (const uint16_t*)(src + y * pitch);
+                  uint16_t *dst = texBuf + y * 512;
+                  for (unsigned x = 0; x < width; x++) {
+                      uint16_t c = row[x];
+                      // Convert RGB565 (RRRRRGGGGGGBBBBB) to PS2 PSMCT16 (ABBBBBGGGGGRRRRR)
+                      uint16_t r = (c >> 11) & 0x1F;
+                      uint16_t g = (c >> 6)  & 0x1F;
+                      uint16_t b = c & 0x1F;
+                      dst[x] = 0x8000 | (b << 10) | (g << 5) | r;
+                  }
+              }
+              FlushCache(0);
+
+              gsKit_texture_send_inline(gsGlobal, texBuf, 512, 512, frameTex.Vram, GS_PSM_CT16, 1, GS_CLUT_NONE);
+              gsKit_clear(gsGlobal, GS_SETREG_RGBAQ(0x00, 0x00, 0x00, 0x00, 0x00));
+              gsKit_prim_sprite_texture(gsGlobal, &frameTex,
+                  0.0f, 0.0f, 0.0f, 0.0f,
+                  (float)gsGlobal->Width, (float)gsGlobal->Height,
+                  (float)curW, (float)curH,
+                  1, GS_SETREG_RGBAQ(0x80, 0x80, 0x80, 0x80, 0x00));
+              gsKit_queue_exec(gsGlobal);
+              gsKit_sync_flip(gsGlobal);
+          }
+
+          static void audio_sample_cb(int16_t l, int16_t r) {
+              if (!audioReady) return;
+              int16_t buf[2] = { l, r };
+              audsrv_play_audio((char*)buf, 4);
+          }
+
+          static size_t audio_batch_cb(const int16_t *data, size_t frames) {
+              if (!audioReady || !data || frames == 0) return frames;
+              audsrv_play_audio((const char*)data, (int)(frames * 4));
+              return frames;
+          }
+
+          static void input_poll_cb(void) {
+              struct padButtonStatus buttons;
+              int state = padGetState(0, 0);
+              if (state == PAD_STATE_STABLE || state == PAD_STATE_FINDCTP1) {
+                  if (padRead(0, 0, &buttons) != 0) {
+                      padButtons = 0xFFFF ^ buttons.btns;
+                  }
+              }
+          }
+
+          static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
+              if (port != 0) return 0;
+              switch (id) {
+                  case 0:  return (padButtons & PAD_SQUARE)   ? 1 : 0; // B / Attack
+                  case 1:  return (padButtons & PAD_CROSS)    ? 1 : 0; // Y / Jump
+                  case 2:  return (padButtons & PAD_SELECT)   ? 1 : 0; // Coin
+                  case 3:  return (padButtons & PAD_START)    ? 1 : 0; // Start
+                  case 4:  return (padButtons & PAD_UP)       ? 1 : 0;
+                  case 5:  return (padButtons & PAD_DOWN)     ? 1 : 0;
+                  case 6:  return (padButtons & PAD_LEFT)     ? 1 : 0;
+                  case 7:  return (padButtons & PAD_RIGHT)    ? 1 : 0;
+                  case 8:  return (padButtons & PAD_CIRCLE)   ? 1 : 0; // A
+                  case 9:  return (padButtons & PAD_TRIANGLE) ? 1 : 0; // X
+                  default: return 0;
+              }
+          }
+
+          static void init_ps2_hw(void) {
+              SifInitRpc(0);
+              while (!SifIopReset("", 0)) {}
+              while (!SifIopSync()) {}
+              SifInitRpc(0);
+              SifLoadFileInit();
+              SifInitIopHeap();
+              sbv_patch_enable_lmb();
+              sbv_patch_disable_prefix_check();
+
+              SifLoadModule("rom0:SIO2MAN", 0, NULL);
+              SifLoadModule("rom0:PADMAN", 0, NULL);
+              SifLoadModule("rom0:LIBSD", 0, NULL);
+
+              padInit(0);
+              padPortOpen(0, 0, padBuf);
+
+              dmaKit_init(D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC, D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
+              dmaKit_chan_init(DMA_CHANNEL_GIF);
+
+              gsGlobal = gsKit_init_global();
+              gsGlobal->Mode = GS_MODE_NTSC;
+              gsGlobal->Interlace = GS_INTERLACED;
+              gsGlobal->Field = GS_FIELD;
+              gsGlobal->Width = 640;
+              gsGlobal->Height = 448;
+              gsGlobal->PSM = GS_PSM_CT16;
+              gsGlobal->PSMZ = GS_PSMZ_16S;
+              gsGlobal->DoubleBuffering = GS_SETTING_ON;
+              gsGlobal->ZBuffering = GS_SETTING_OFF;
+              gsKit_init_screen(gsGlobal);
+              gsKit_mode_switch(gsGlobal, GS_ONESHOT);
+
+              texBuf = (uint16_t*)memalign(64, 512 * 512 * 2);
+              memset(texBuf, 0, 512 * 512 * 2);
+              memset(&frameTex, 0, sizeof(frameTex));
+              frameTex.Width = 512;
+              frameTex.Height = 512;
+              frameTex.PSM = GS_PSM_CT16;
+              frameTex.Filter = GS_FILTER_LINEAR;
+              frameTex.Vram = gsKit_vram_alloc(gsGlobal, gsKit_texture_size(512, 512, GS_PSM_CT16), GSKIT_ALLOC_USERBUFFER);
+          }
+
+          int main(int argc, char *argv[]) {
+              init_ps2_hw();
+              printf("[TONMA] Hardware initialized, starting fbalpha2012...\n");
+
+              retro_set_environment(env_cb);
+              retro_set_video_refresh(video_cb);
+              retro_set_audio_sample(audio_sample_cb);
+              retro_set_audio_sample_batch(audio_batch_cb);
+              retro_set_input_poll(input_poll_cb);
+              retro_set_input_state(input_state_cb);
+
+              retro_init();
+
+              struct retro_game_info game;
+              memset(&game, 0, sizeof(game));
+              game.path = "loht.zip";
+
+              if (!retro_load_game(&game)) {
+                  printf("[TONMA] ERROR: retro_load_game failed!\n");
+                  while (1) {
+                      gsKit_clear(gsGlobal, GS_SETREG_RGBAQ(0x80, 0x00, 0x00, 0x00, 0x00));
+                      gsKit_queue_exec(gsGlobal);
+                      gsKit_sync_flip(gsGlobal);
+                  }
+              }
+
+              printf("[TONMA] Game loaded! Running main loop...\n");
+              while (1) {
+                  retro_run();
+              }
+              return 0;
+          }
           EOF
 
-      - name: Build standalone PS2 ELF
-        working-directory: RetroArch
-        run: |
-          REAL_GCC=$(which mips64r5900el-ps2-elf-gcc)
-          printf '#!/bin/sh\nexec %s -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-discarded-qualifiers "$@"\n' "$REAL_GCC" > /usr/local/bin/mips64r5900el-ps2-elf-gcc
-          chmod +x /usr/local/bin/mips64r5900el-ps2-elf-gcc
-          make -f Makefile.ps2 -j$(nproc)
-          mips64r5900el-ps2-elf-strip --strip-all retroarch_ps2.elf
-          cp retroarch_ps2.elf "$GITHUB_WORKSPACE/tonma_ps2.elf"
+          mips64r5900el-ps2-elf-g++ -O2 -G0 \
+            -I/usr/local/ps2dev/ps2sdk/ee/include \
+            -I/usr/local/ps2dev/ps2sdk/common/include \
+            -I/usr/local/ps2dev/gsKit/include \
+            ps2_standalone/main.cpp \
+            "$GITHUB_WORKSPACE/libretro_ps2.a" \
+            -L/usr/local/ps2dev/ps2sdk/ee/lib \
+            -L/usr/local/ps2dev/gsKit/lib \
+            -lgskit -ldmakit -lpad -laudsrv -lpatches -lm -lc -lkernel \
+            -o "$GITHUB_WORKSPACE/tonma_ps2.elf"
+
+          mips64r5900el-ps2-elf-strip --strip-all "$GITHUB_WORKSPACE/tonma_ps2.elf"
+          ls -lh "$GITHUB_WORKSPACE/tonma_ps2.elf"
 
       - name: Upload tonma_ps2.elf artifact
         uses: actions/upload-artifact@v4
