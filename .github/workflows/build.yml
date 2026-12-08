@@ -111,9 +111,9 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Replace blocking storage/USB calls with valid no-op statements (void)0;
+          # Replace blocking storage/USB calls with 0; (valid both standalone and in assignments)
           for drv in ["usb", "memcard", "cdfs", "hdd", "poweroff"]:
-              code = re.sub(rf"\b(de)?init_{drv}_driver\s*\([^)]*\)\s*;", "(void)0;", code)
+              code = re.sub(rf"\b(de)?init_{drv}_driver\s*\([^)]*\)\s*;", "0;", code)
 
           env_code = r'''
              struct rarch_main_wrap *params = (struct rarch_main_wrap*)params_data;
