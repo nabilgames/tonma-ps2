@@ -1,4 +1,4 @@
-name: Build Legend of Hero Tonma PS2 (Direct RAM ROM @ 0x00250000)
+name: Build Legend of Hero Tonma PS2 (fmemopen RAM ROM @ 0x00250000)
 
 on:
   push:
@@ -41,11 +41,11 @@ jobs:
           print(f"Generated {hdr} ({len(data)} bytes)")
           EOF
 
-      - name: Strip unused arcade drivers & patch fbalpha2012 to load embedded ROM
+      - name: Strip unused arcade drivers & hook fmemopen in fbalpha2012
         working-directory: fbalpha2012/svn-current/trunk
         run: |
           python3 - << 'EOF'
-          import os, shutil, subprocess, re, glob
+          import os, shutil, subprocess
 
           drv_root = "src/burn/drv"
           keep_dirs = {"irem", "pst90s", "data"}
@@ -57,24 +57,23 @@ jobs:
           with open("src/burner/libretro/retro_common.cpp", "a") as f:
               f.write("\nunsigned char NeoSystem = 0;\n")
 
-          patched = False
-          for cpp_file in glob.glob("src/burner/libretro/*.cpp"):
-              txt = open(cpp_file, "r").read()
-              pat = r"(retro_load_game\s*\([^)]*?\binfo\b[^)]*\)\s*\{)"
-              if re.search(pat, txt, flags=re.DOTALL):
-                  inj = r"""\1
-             static struct retro_game_info mem_info;
-             mem_info.path = "loht.zip";
-             mem_info.data = embedded_loht_zip;
-             mem_info.size = embedded_loht_zip_len;
-             mem_info.meta = 0;
-             info = &mem_info;"""
-                  txt = '#include <stddef.h>\n#include "embedded_loht.h"\n' + re.sub(pat, inj, txt, count=1, flags=re.DOTALL)
-                  open(cpp_file, "w").write(txt)
-                  print(f"Patched retro_load_game in {cpp_file}")
-                  patched = True
-                  break
-          assert patched, "retro_load_game not found in src/burner/libretro/*.cpp"
+          # Intercept fopen() across fbalpha2012 (including minizip ioapi.c) so any access to loht.zip opens embedded_loht_zip in RAM via fmemopen
+          shim = '''#ifndef FBA_MEMROM_SHIM_H
+          #define FBA_MEMROM_SHIM_H
+          #include <stdio.h>
+          #include <string.h>
+          #include "embedded_loht.h"
+          static inline FILE *fba_mem_fopen(const char *path, const char *mode) {
+              if (path && (strstr(path, "loht") || strstr(path, "LOHT"))) {
+                  return fmemopen((void *)embedded_loht_zip, embedded_loht_zip_len, "rb");
+              }
+              return fopen(path, mode);
+          }
+          #define fopen fba_mem_fopen
+          #endif
+          '''
+          with open("src/burner/libretro/fba_memrom_shim.h", "w") as f:
+              f.write(shim)
 
           perl_script = "src/dep/scripts/gamelist.pl"
           if os.path.exists(perl_script):
@@ -86,8 +85,8 @@ jobs:
         working-directory: fbalpha2012/svn-current/trunk
         run: |
           make -f makefile.libretro \
-            CC="mips64r5900el-ps2-elf-gcc -Wno-incompatible-pointer-types -Wno-implicit-function-declaration" \
-            CXX="mips64r5900el-ps2-elf-g++ -fpermissive" \
+            CC="mips64r5900el-ps2-elf-gcc -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -include src/burner/libretro/fba_memrom_shim.h" \
+            CXX="mips64r5900el-ps2-elf-g++ -fpermissive -include src/burner/libretro/fba_memrom_shim.h" \
             AR="mips64r5900el-ps2-elf-ar" \
             CFLAGS="-O2 -G0 -DLSB_FIRST -DSTATIC_LINKING -DFBNEO_DEBUG=0 -Isrc/burner/libretro -Isrc/burner/libretro/libretro-common/include -Isrc/burn -Isrc/burn/drv -Isrc/cpu -Isrc/burner -Isrc/interface -Isrc/dep/generated" \
             CXXFLAGS="-O2 -G0 -DLSB_FIRST -DSTATIC_LINKING -fno-exceptions -fno-rtti -Isrc/burner/libretro -Isrc/burner/libretro/libretro-common/include -Isrc/burn -Isrc/burn/drv -Isrc/cpu -Isrc/burner -Isrc/interface -Isrc/dep/generated" \
@@ -100,7 +99,7 @@ jobs:
           git clone --depth 1 --branch v1.17.0 https://github.com/libretro/RetroArch.git
           cp "$GITHUB_WORKSPACE/libretro_ps2.a" RetroArch/libretro_ps2.a
 
-      - name: Patch PS2SDK linkfile & strip blocking storage/USB IOP drivers
+      - name: Patch PS2SDK linkfile & RetroArch PS2 startup
         working-directory: RetroArch
         run: |
           find /usr/local/ps2dev -name "linkfile" -exec sed -i 's/0x00100000/0x00250000/g; s/0x0100000/0x0250000/g' {} +
@@ -111,7 +110,6 @@ jobs:
           with open("frontend/drivers/platform_ps2.c", "r") as f:
               code = f.read()
 
-          # Replace blocking storage/USB calls with 0; (valid both standalone and in assignments)
           for drv in ["usb", "memcard", "cdfs", "hdd", "poweroff"]:
               code = re.sub(rf"\b(de)?init_{drv}_driver\s*\([^)]*\)\s*;", "0;", code)
 
